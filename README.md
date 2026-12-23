@@ -1,8 +1,8 @@
 # ⬡ AutoResearch — Multi-Agent Research System
 
-A multi-agent AI pipeline that autonomously researches any topic using three specialized agents: **SearchAgent**, **SummaryAgent**, and **FactCheckAgent** — orchestrated by a central pipeline controller.
+A multi-agent AI pipeline that autonomously researches any topic using four specialized agents — **SearchAgent**, **SummaryAgent**, **CitationAgent**, and **FactCheckAgent** — orchestrated by a central pipeline controller.
 
-Built with Python + Claude API (Anthropic) + DuckDuckGo Search.
+Built with Python, Google Gemini API (`google-genai`), DuckDuckGo Search, Flask, and Server-Sent Events (SSE).
 
 ---
 
@@ -16,18 +16,23 @@ User Query
 │   Orchestrator  │  ← pipeline/orchestrator.py
 └────────┬────────┘
          │
-    ┌────▼────┐       Web Search (DuckDuckGo)
-    │ Search  │ ─────────────────────────────► 5 ranked sources
+    ┌────▼────┐       DuckDuckGo + Page Extraction
+    │ Search  │ ──────────────────────────────────► 5 ranked sources
     │  Agent  │
     └────┬────┘
          │
-    ┌────▼────┐       Claude API
-    │ Summary │ ─────────────────────────────► Summary + Key Facts
+    ┌────▼────┐       Gemini API (Structured JSON)
+    │ Summary │ ──────────────────────────────────► Grounded Summary + Key Facts
     │  Agent  │
     └────┬────┘
          │
-    ┌────▼────┐       Claude API
-    │  Fact   │ ─────────────────────────────► Verified Claims + Confidence
+    ┌────▼────┐       Domain, Recency & Depth Scoring
+    │Citation │ ──────────────────────────────────► Per-Source Credibility Scores
+    │  Agent  │
+    └────┬────┘
+         │
+    ┌────▼────┐       Gemini API (Concurrent Verification)
+    │  Fact   │ ──────────────────────────────────► Verified Claims + Confidence
     │  Check  │
     └────┬────┘
          │
@@ -44,16 +49,22 @@ User Query
 AutoResearch-MultiAgent/
 ├── agents/
 │   ├── __init__.py
-│   ├── search_agent.py      # Web retrieval + ranking
-│   ├── summary_agent.py     # LLM synthesis + extraction
-│   └── factcheck_agent.py   # Claim verification + scoring
+│   ├── search_agent.py      # DuckDuckGo retrieval, TF-IDF ranking & page excerpt extraction
+│   ├── summary_agent.py     # Gemini structured synthesis + key fact extraction
+│   ├── citation_agent.py    # Domain authority, recency & credibility scoring
+│   └── factcheck_agent.py   # Concurrent claim verification + confidence scoring
 ├── pipeline/
 │   ├── __init__.py
-│   └── orchestrator.py      # Pipeline controller
+│   └── orchestrator.py      # Pipeline controller + SSE event emitter
+├── tests/
+│   └── test_pipeline.py     # Unit & Flask API tests
 ├── ui/
-│   └── dashboard.html       # Interactive browser demo
+│   └── dashboard.html       # Interactive SSE-powered web dashboard
+├── app.py                   # Flask API + SSE streaming server
 ├── main.py                  # CLI entry point
+├── Procfile                 # Gunicorn production entrypoint
 ├── requirements.txt
+├── LICENSE
 └── README.md
 ```
 
@@ -63,7 +74,7 @@ AutoResearch-MultiAgent/
 
 **1. Clone the repo**
 ```bash
-git clone https://github.com/YOUR_USERNAME/AutoResearch-MultiAgent.git
+git clone https://github.com/deva-harsha-v/AutoResearch-MultiAgent.git
 cd AutoResearch-MultiAgent
 ```
 
@@ -72,59 +83,44 @@ cd AutoResearch-MultiAgent
 pip install -r requirements.txt
 ```
 
-**3. Set your Anthropic API key**
+**3. Set your Gemini API key**
 ```bash
-export ANTHROPIC_API_KEY=your_api_key_here
+# Linux / macOS
+export GEMINI_API_KEY="your_api_key_here"
+
+# Windows (PowerShell)
+$env:GEMINI_API_KEY = "your_api_key_here"
 ```
-Get a free key at [console.anthropic.com](https://console.anthropic.com)
+Optional environment variables:
+- `GEMINI_MODEL` (default: `gemini-2.0-flash`)
+- `ALLOWED_ORIGINS` (comma-separated CORS origins, default: `*`)
+- `PORT` (default: `5000`)
 
 ---
 
 ## Usage
 
-**CLI (Python backend)**
+**Web Dashboard + API Server**
 ```bash
-python main.py "Quantum computing advancements 2025"
+python app.py
+```
+Then open `http://localhost:5000` in your browser.
+
+API endpoints:
+- `GET /` — Serves `ui/dashboard.html`
+- `GET /health` — Health check (`{"status": "ok"}`)
+- `POST /run` — Runs the pipeline synchronously (`{"query": "..."}`)
+- `GET /run/stream?query=...` — Streams real-time agent progress via Server-Sent Events (SSE)
+
+**CLI**
+```bash
+python main.py "Quantum computing advancements"
 python main.py "Impact of AI on healthcare"
-python main.py "Renewable energy trends"
 ```
 
-**Browser UI**
-Open `ui/dashboard.html` in any browser. Enter your query and click **RUN AGENTS**.
-
----
-
-## Sample Output
-
-```
-🚀 Pipeline started for: 'Large Language Models 2025'
-
-[SearchAgent]  Decomposing query...
-[SearchAgent]  Top 5 sources selected. Passing to SummaryAgent.
-[SummaryAgent] Calling Claude API for synthesis...
-[SummaryAgent] Extraction complete. 5 key facts generated.
-[FactCheckAgent] Cross-referencing against knowledge base...
-[FactCheckAgent] Verified 4/5 claims. Avg confidence: 0.84
-
-============================================================
-  RESEARCH REPORT
-  Query: Large Language Models 2025
-  Time:  8.3s
-============================================================
-
-📝 SUMMARY
-LLMs have seen rapid capability growth through 2025...
-
-✅ FACT CHECK RESULTS
-  ✓ [91%] GPT-4 and Claude are leading commercial models
-       → Well-documented across major AI benchmarks
-  ✓ [88%] Context windows now exceed 100k tokens
-       → Confirmed by official model documentation
-  ...
-
-🔗 SOURCES
-  [1] MIT Technology Review - AI Models 2025
-      https://...
+**Run Tests**
+```bash
+pytest -v
 ```
 
 ---
@@ -133,26 +129,14 @@ LLMs have seen rapid capability growth through 2025...
 
 | Agent | Role | Tech |
 |---|---|---|
-| `SearchAgent` | Retrieves & ranks sources | DuckDuckGo, BM25 scoring |
-| `SummaryAgent` | Synthesizes + extracts facts | Claude API |
-| `FactCheckAgent` | Verifies claims + confidence | Claude API |
-| `Orchestrator` | Coordinates the pipeline | Python |
-
----
-
-## Tech Stack
-
-- **Python 3.10+**
-- **Anthropic Claude API** — claude-opus-4-5
-- **DuckDuckGo Search** — free, no API key required
-- **Vanilla HTML/JS** — browser UI demo
+| `SearchAgent` | Retrieves, ranks & extracts page excerpts | DuckDuckGo, TF-IDF, `requests` |
+| `SummaryAgent` | Synthesizes grounded summary & key facts | Gemini API (`google-genai`) |
+| `CitationAgent` | Scores domain authority, recency & credibility | Python heuristics |
+| `FactCheckAgent` | Verifies claims concurrently against raw sources | Gemini API (`ThreadPoolExecutor`) |
+| `Orchestrator` | Coordinates pipeline & emits SSE events | Python |
 
 ---
 
 ## License
 
-MIT License — free to use and modify.
-
----
-
-*Built as an internship project demo — AI Agents / Multi-Agent Systems domain.*
+MIT License — see [LICENSE](LICENSE) for details.
